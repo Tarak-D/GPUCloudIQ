@@ -1,0 +1,13 @@
+duckdb<2,>=1.2
+fastapi<1,>=0.115
+joblib<2,>=1.4
+numpy<3,>=1.26
+pandas<3,>=2.2
+plotly<7,>=5.24
+pydantic<3,>=2.10
+scikit-learn<2,>=1.5
+streamlit<2,>=1.49
+uvicorn[standard]<1,>=0.34
+
+[test]
+httpx<1,>=0.27
