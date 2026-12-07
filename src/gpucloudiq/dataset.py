@@ -1,7 +1,10 @@
 """Download and prepare the compact public GPU-disaggregated DLRM trace."""
 
 import csv
+import os
 import shutil
+import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -66,42 +69,69 @@ class DatasetSchemaError(ValueError):
     """Raised when the downloaded trace does not match the published schema."""
 
 
+class DatasetDownloadError(RuntimeError):
+    """Raised when the remote dataset cannot be downloaded or read safely."""
+
+
 def download_dataset(output_dir: Path) -> Path:
-    """Download and safely extract the public Kaggle dataset CSV."""
+    """Download, validate, and atomically replace the public trace CSV."""
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     csv_path = output_dir / CSV_FILENAME
-    temporary_archive = output_dir / "gpu_trace_download.zip"
 
     request = urllib.request.Request(
         DOWNLOAD_URL,
         headers={"User-Agent": "GPUCloudIQ/0.1 dataset downloader"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            with temporary_archive.open("wb") as target:
-                shutil.copyfileobj(response, target)
-        with zipfile.ZipFile(temporary_archive) as archive:
-            members = [
-                member
-                for member in archive.infolist()
-                if Path(member.filename).name == CSV_FILENAME
-                and not member.is_dir()
-            ]
-            if len(members) != 1:
-                raise DatasetSchemaError(
-                    f"Expected exactly one {CSV_FILENAME} in dataset archive"
-                )
-            member = members[0]
-            with archive.open(member) as source, csv_path.open("wb") as target:
-                shutil.copyfileobj(source, target)
-    except Exception:
-        csv_path.unlink(missing_ok=True)
-        raise
-    finally:
-        temporary_archive.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".gpucloudiq-download-",
+        dir=output_dir,
+    ) as temporary_directory:
+        temporary_dir = Path(temporary_directory)
+        temporary_archive = temporary_dir / "gpu_trace_download.zip"
+        temporary_csv = temporary_dir / CSV_FILENAME
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                with temporary_archive.open("wb") as target:
+                    shutil.copyfileobj(response, target)
+        except (urllib.error.URLError, ConnectionError) as error:
+            raise DatasetDownloadError(
+                "Could not download the GPU dataset from Kaggle"
+            ) from error
+        except TimeoutError as error:
+            raise DatasetDownloadError(
+                "The GPU dataset download timed out"
+            ) from error
 
-    inspect_dataset(csv_path)
+        try:
+            with zipfile.ZipFile(temporary_archive) as archive:
+                members = [
+                    member
+                    for member in archive.infolist()
+                    if Path(member.filename).name == CSV_FILENAME
+                    and not member.is_dir()
+                ]
+                if len(members) != 1:
+                    raise DatasetSchemaError(
+                        f"Expected exactly one {CSV_FILENAME} in dataset archive"
+                    )
+                with archive.open(members[0]) as source, temporary_csv.open(
+                    "wb"
+                ) as target:
+                    shutil.copyfileobj(source, target)
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            EOFError,
+            RuntimeError,
+        ) as error:
+            raise DatasetDownloadError(
+                "The downloaded GPU dataset archive is invalid or unreadable"
+            ) from error
+
+        inspect_dataset(temporary_csv)
+        os.replace(temporary_csv, csv_path)
+
     return csv_path
 
 

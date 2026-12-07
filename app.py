@@ -55,10 +55,7 @@ def load_data(path: str) -> pd.DataFrame:
     return load_prepared_dataset(Path(path))
 
 
-@st.cache_data(show_spinner="Loading model evaluation...")
 def load_metrics(path: str) -> dict:
-    import json
-
     metrics_path = Path(path)
     if not metrics_path.is_file():
         return {}

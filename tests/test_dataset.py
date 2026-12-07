@@ -1,11 +1,19 @@
 import csv
+import io
 import math
+import shutil
 import tempfile
 import unittest
+import urllib.error
+import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from gpucloudiq.dataset import (
+    CSV_FILENAME,
+    DatasetDownloadError,
     DatasetSchemaError,
+    download_dataset,
     prepare_dataset,
 )
 
@@ -46,6 +54,12 @@ class DatasetTests(unittest.TestCase):
             writer = csv.DictWriter(file, fieldnames=FIELDNAMES)
             writer.writeheader()
             writer.writerows(rows)
+
+    def _archive(self, csv_content: bytes) -> bytes:
+        archive_buffer = io.BytesIO()
+        with zipfile.ZipFile(archive_buffer, "w") as archive:
+            archive.writestr(CSV_FILENAME, csv_content)
+        return archive_buffer.getvalue()
 
     def _row(
         self,
@@ -106,6 +120,71 @@ class DatasetTests(unittest.TestCase):
         frame = prepare_dataset(self.source, self.output)
 
         self.assertTrue(math.isnan(frame.loc[0, "max_instance_per_node"]))
+
+    def test_download_replaces_dataset_only_after_validation(self) -> None:
+        self._write([self._row("old")])
+        target = self.root / CSV_FILENAME
+        shutil.copyfile(self.source, target)
+        self._write([self._row("new")])
+        archive_bytes = self._archive(self.source.read_bytes())
+
+        with patch(
+            "gpucloudiq.dataset.urllib.request.urlopen",
+            return_value=io.BytesIO(archive_bytes),
+        ):
+            downloaded = download_dataset(self.root)
+
+        self.assertEqual(downloaded, target)
+        self.assertEqual(downloaded.read_bytes(), self.source.read_bytes())
+        self.assertFalse(list(self.root.glob(".gpucloudiq-download-*")))
+
+    def test_network_failure_preserves_existing_dataset(self) -> None:
+        self._write([self._row("valid")])
+        target = self.root / CSV_FILENAME
+        shutil.copyfile(self.source, target)
+        previous_content = target.read_bytes()
+
+        with patch(
+            "gpucloudiq.dataset.urllib.request.urlopen",
+            side_effect=urllib.error.URLError("offline"),
+        ):
+            with self.assertRaises(DatasetDownloadError):
+                download_dataset(self.root)
+
+        self.assertEqual(target.read_bytes(), previous_content)
+        self.assertFalse(list(self.root.glob(".gpucloudiq-download-*")))
+
+    def test_invalid_archive_preserves_existing_dataset(self) -> None:
+        self._write([self._row("valid")])
+        target = self.root / CSV_FILENAME
+        shutil.copyfile(self.source, target)
+        previous_content = target.read_bytes()
+
+        with patch(
+            "gpucloudiq.dataset.urllib.request.urlopen",
+            return_value=io.BytesIO(b"not a zip archive"),
+        ):
+            with self.assertRaises(DatasetDownloadError):
+                download_dataset(self.root)
+
+        self.assertEqual(target.read_bytes(), previous_content)
+        self.assertFalse(list(self.root.glob(".gpucloudiq-download-*")))
+
+    def test_invalid_csv_in_archive_preserves_existing_dataset(self) -> None:
+        self._write([self._row("valid")])
+        target = self.root / CSV_FILENAME
+        shutil.copyfile(self.source, target)
+        previous_content = target.read_bytes()
+
+        with patch(
+            "gpucloudiq.dataset.urllib.request.urlopen",
+            return_value=io.BytesIO(self._archive(b"instance_sn,role\n1,HN\n")),
+        ):
+            with self.assertRaises(DatasetSchemaError):
+                download_dataset(self.root)
+
+        self.assertEqual(target.read_bytes(), previous_content)
+        self.assertFalse(list(self.root.glob(".gpucloudiq-download-*")))
 
 
 if __name__ == "__main__":
