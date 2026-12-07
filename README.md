@@ -66,8 +66,10 @@ Start the REST API in another:
 uvicorn gpucloudiq.api:app --reload
 ```
 
-The dashboard has five sections: fleet overview, resource profiles, workload
-intelligence, predictive analysis, and capacity/cost scenarios.
+The dark-first dashboard uses sidebar navigation across five sections: Fleet
+Overview, Resource Analytics, Workload Intelligence, Predictive Analysis, and
+Capacity Planning. Values remain trace-backed or explicitly labeled as scenario
+assumptions; the interface does not infer utilization or billing data.
 
 ### API endpoints
 
